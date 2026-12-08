@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>从零手写一个丝滑的滚动动画引擎 · lili123-CPU</title>
+<meta name="description" content="拆解 IntersectionObserver + rAF 的组合拳，做出一套不卡顿、可维护的入场动画方案。" />
+<meta name="theme-color" content="#05060a" />
+<meta property="og:type" content="article" />
+<meta property="og:title" content="从零手写一个丝滑的滚动动画引擎" />
+<meta property="og:description" content="拆解 IntersectionObserver + rAF 的组合拳，做出一套不卡顿、可维护的入场动画方案。" />
+<meta property="og:image" content="https://lili123-cpu.github.io/assets/og.png" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="../assets/css/style.css" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2305060a'/%3E%3Cpath d='M10 21V11l12 10V11' stroke='%2322d3ee' stroke-width='2.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+</head>
+<body>
+
+<div class="scroll-progress" id="scrollProgress"></div>
+
+<div class="bg-layer" aria-hidden="true">
+  <div class="bg-grid"></div>
+  <div class="orb orb-cyan"></div>
+  <div class="orb orb-violet"></div>
+  <div class="bg-noise"></div>
+</div>
+
+<header class="nav article-nav">
+  <div class="nav-inner">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+          <path d="M5 18V6l14 12V6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+      <span class="brand-text">lili123-CPU<span class="brand-dot">.dev</span></span>
+    </a>
+    <a class="section-link" href="../index.html">← 返回首页</a>
+  </div>
+</header>
+
+<article class="article">
+  <a class="back-link" href="../index.html">← 全部文章</a>
+
+  <header class="article-header">
+    <span class="post-tag">动效</span>
+    <h1>从零手写一个丝滑的滚动动画引擎</h1>
+    <div class="article-meta">
+      <span>lili123-CPU</span>
+      <span>2026.11.12</span>
+      <span>约 7 分钟</span>
+    </div>
+  </header>
+
+  <div class="prose">
+    <p>
+      "滚动到某处，元素淡入"听起来是小需求，但真正做起来，坑比想象的多：
+      元素还没进视口就闪出来、快速滚动时动画跟不上、返回顶部后不再触发、移动端掉帧……
+    </p>
+
+    <p>
+      这一篇把我最后稳定下来的一套实现完整拆开讲，整段脚本不到 60 行。
+    </p>
+
+    <h2>一、分工要清晰</h2>
+
+    <p>
+      很多实现把"检测"和"动画"混在一起，用 <code>scroll</code> 事件里读
+      <code>getBoundingClientRect()</code> 来判断位置。这会造成两件事：强制同步布局，以及每帧都在做重复计算。
+    </p>
+
+    <p>更好的分工是：</p>
+
+    <ul>
+      <li><strong>IntersectionObserver</strong> 只回答一个问题：这个元素有没有进入视口？</li>
+      <li><strong>CSS transition</strong> 负责真正的位移与透明度变化，跑在合成层上。</li>
+      <li><strong>JS</strong> 只做一件事：进入时加一个类名，然后立刻取消监听。</li>
+    </ul>
+
+    <pre><code>const observer = new IntersectionObserver(
+  (entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add("is-visible");
+      observer.unobserve(entry.target);   // 一次性，别重复触发
+    }
+  },
+  { threshold: 0.12, rootMargin: "0px 0px -60px 0px" }
+);
+
+document.querySelectorAll(".reveal").forEach((el) => observer.observe(el));</code></pre>
+
+    <p>
+      <code>rootMargin</code> 底部留负 60px，是为了让元素"真正进入视野一段距离"后才开始动，
+      避免在屏幕边缘擦过时闪一下。这个数字要按你的版心高度调，没有通用答案。
+    </p>
+
+    <h2>二、只动 transform 和 opacity</h2>
+
+    <p>
+      这两个属性可以由合成器直接处理，不触发重排和重绘。下面这种写法看起来自然，
+      但在低端安卓机上会明显掉帧：
+    </p>
+
+    <pre><code>/* 会触发 layout 或 paint */
+.reveal { transition: height 0.4s, margin-top 0.4s, filter 0.4s; }</code></pre>
+
+    <pre><code>/* 合成层，稳 */
+.reveal {
+  opacity: 0;
+  transform: translate3d(0, 24px, 0);
+  transition:
+    opacity 0.85s cubic-bezier(0.22, 0.8, 0.24, 1),
+    transform 0.85s cubic-bezier(0.22, 0.8, 0.24, 1);
+}
+
+.reveal.is-visible {
+  opacity: 1;
+  transform: none;
+}</code></pre>
+
+    <p>
+      <code>cubic-bezier(0.22, 0.8, 0.24, 1)</code> 是那种"起步快、收尾慢"的曲线，
+      比 <code>ease</code> 更有质感。我个人几乎所有入场动画都用它。
+    </p>
+
+    <h2>三、用延迟做节奏</h2>
+
+    <p>
+      一排卡片同时出现会很呆。用 CSS 变量做阶梯延迟，逻辑完全留在样式层：
+    </p>
+
+    <pre><code>[data-delay="1"] { transition-delay: 0.09s; }
+[data-delay="2"] { transition-delay: 0.18s; }
+[data-delay="3"] { transition-delay: 0.27s; }</code></pre>
+
+    <p>
+      注意：如果元素在视口外很远，延迟期间它已经开始计时了，等滚到时动画早就结束了。
+      所以延迟只适合<strong>同一屏内成组出现</strong>的元素，别用它做长列表的逐项动画。
+    </p>
+
+    <h2>四、will-change 的正确用法</h2>
+
+    <p>
+      <code>will-change</code> 不是性能银弹。它会让浏览器提前把元素提升为合成层，
+      常驻使用会吃显存，元素一多反而更慢。正确的节奏是：<strong>用之前加，用完就撤</strong>。
+    </p>
+
+    <pre><code>.reveal { will-change: opacity, transform; }
+.reveal.is-visible {
+  will-change: auto;   /* 动画结束后释放 */
+}</code></pre>
+
+    <p>
+      在我的做法里，<code>will-change</code> 只在过渡那 0.85 秒内存在，之后回到 <code>auto</code>。
+      一个页面上同时处于动画状态的元素不会超过十几个，这个量级完全安全。
+    </p>
+
+    <h2>五、可访问性不是可选项</h2>
+
+    <p>
+      有前庭功能障碍的用户会被位移和缩放强烈影响。系统级偏好必须尊重，而且
+      要同时保证<strong>内容可见</strong>——只关掉动画却把元素留在 <code>opacity: 0</code>，
+      页面就变成空白了。
+    </p>
+
+    <pre><code>@media (prefers-reduced-motion: reduce) {
+  .reveal { opacity: 1; transform: none; transition: none; }
+}</code></pre>
+
+    <p>
+      顺带提一句：在 JS 里也应该读一次 <code>matchMedia</code>，
+      如果是减弱动效模式，就直接跳过 observer 和打字机效果，省掉整条链路。
+    </p>
+
+    <h2>六、几个真实踩过的坑</h2>
+
+    <ul>
+      <li><strong>阈值设为 0 时，元素哪怕露出 1px 也会触发</strong>，高速滚动会看到一串"半截动画"。用 0.1 到 0.15 更稳。</li>
+      <li><strong>图片未加载导致高度为 0</strong>，observer 提前判定进入。给容器写死宽高比可以避免。</li>
+      <li><strong>锚点跳转后元素已在视口内</strong>，用 <code>scrollIntoView</code> 直达时不会触发。记得首次渲染手动扫一遍。</li>
+      <li><strong>页面藏在 <code>display: none</code> 的标签页里</strong>，observer 不会触发；切回来时要重新检查。</li>
+    </ul>
+
+    <blockquote>
+      <p>动画的目的不是炫技，而是帮用户的注意力找到落点。凡是让人分心的动效，都该被删掉。</p>
+    </blockquote>
+  </div>
+
+  <nav class="post-nav" aria-label="文章导航">
+    <a href="css-theme-system.html">
+      <small>上一篇</small>
+      <span>用 CSS 变量打造一套可热切换的主题系统</span>
+    </a>
+    <a class="next" href="web-performance.html">
+      <small>下一篇</small>
+      <span>Web 性能优化：把首屏时间砍掉一半</span>
+    </a>
+  </nav>
+</article>
+
+<footer class="footer">
+  <div class="footer-inner">
+    <p class="footer-brand">lili123-CPU<span class="brand-dot">.dev</span></p>
+    <p class="footer-meta">© <span id="year">2026</span> lili123-CPU · 托管于 GitHub Pages</p>
+  </div>
+</footer>
+
+<script src="../assets/js/main.js"></script>
+</body>
+</html>
